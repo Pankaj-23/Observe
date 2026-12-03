@@ -1,92 +1,113 @@
 name: DevOps CI/CD Pipeline
 
+# Branch -> environment (Kubernetes namespace):
+#   dev     -> dev
+#   staging -> staging
+#   master  -> prod
+#
+# One-time setup (see Devops_dev/Readme.md):
+#   - Repo secret AWS_ROLE_ARN = output "github_actions_role_arn" from Terraform
+#   - The old AWS_ACCESS_KEY / AWS_SECRET_KEY secrets are no longer used and can be deleted.
+
 on:
   push:
-    branches:
-      - dev
-      - staging
-      - master
+    branches: [dev, staging, master]
+    # This is a monorepo: only run for changes to this project.
+    paths:
+      - "Devops_dev/**"
+      - ".github/workflows/deployment.yml"
+
+# Never run two deploys for the same branch at the same time.
+concurrency:
+  group: deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+# Needed for GitHub OIDC -> AWS IAM role (no long-lived access keys).
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: observability-app
+  EKS_CLUSTER: devops-eks-cluster
+  APP_DIR: Devops_dev
 
 jobs:
-
   build:
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.image.outputs.image }}
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v3
+      - name: Checkout code
+        uses: actions/checkout@v7
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v2
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_KEY }}
-          aws-region: ap-south-1
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
-        run: |
-          aws ecr get-login-password --region ap-south-1 \
-          | docker login --username AWS --password-stdin 754317098062.dkr.ecr.ap-south-1.amazonaws.com
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build Docker Image
+      - name: Build and push image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
         run: |
-          docker build -t observability-app:${{ github.sha }} -f Devops_dev/docker/Dockerfile Devops_dev
-
-      - name: Tag Image
-        run: |
-          docker tag observability-app:${{ github.sha }} 754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:${{ github.sha }}
-
-      - name: Push Image to ECR
-        run: |
-          docker push 754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:${{ github.sha }}
+          docker build -f "$APP_DIR/docker/Dockerfile" -t "$IMAGE" "$APP_DIR"
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    # GitHub environment = Kubernetes namespace. Add a required reviewer to
+    # "prod" (Settings -> Environments) to gate production deploys.
+    environment: ${{ github.ref_name == 'master' && 'prod' || github.ref_name }}
+    env:
+      NAMESPACE: ${{ github.ref_name == 'master' && 'prod' || github.ref_name }}
+      IMAGE: ${{ needs.build.outputs.image }}
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v7
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_KEY }}
-          aws-region: ap-south-1
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Update kubeconfig
-        run: |
-          aws eks update-kubeconfig --region ap-south-1 --name devops-eks-cluster
+        run: aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER"
 
-      # DEV DEPLOYMENT
-      - name: Deploy to Dev Environment
-        if: github.ref == 'refs/heads/dev'
-        run: |
-          kubectl set image deployment/observability-app-dev \
-          observability-app=754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:${{ github.sha }}
+      - name: Ensure namespaces exist
+        run: kubectl apply -f "$APP_DIR/kubernetes/cluster/namespaces.yaml"
 
-      # STAGING DEPLOYMENT
-      - name: Deploy to Staging Environment
-        if: github.ref == 'refs/heads/staging'
+      # Applies deployment, service, ingress and HPA with the new image.
+      # Manifest changes are deployed too, not just the image tag.
+      - name: Deploy to ${{ env.NAMESPACE }}
+        id: apply
         run: |
-          kubectl set image deployment/observability-app-staging \
-          observability-app=754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:${{ github.sha }}
+          echo "Deploying $IMAGE to namespace $NAMESPACE"
+          for f in "$APP_DIR"/kubernetes/*.yaml; do
+            envsubst '${IMAGE}' < "$f"
+            echo "---"
+          done | kubectl apply -n "$NAMESPACE" -f -
 
-      # PRODUCTION DEPLOYMENT
-      - name: Deploy to Production Environment
-        if: github.ref == 'refs/heads/master'
-        run: |
-          kubectl set image deployment/observability-app \
-          observability-app=754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:${{ github.sha }}
-
-      # VERIFY DEPLOYMENT
       - name: Verify rollout
-        run: |
-          kubectl rollout status deployment/observability-app --timeout=120s
+        run: kubectl rollout status deployment/observability-app -n "$NAMESPACE" --timeout=180s
 
-      # AUTOMATIC ROLLBACK
-      - name: Rollback if deployment fails
-        if: failure()
-        run: |
-          kubectl rollout undo deployment/observability-app
+      # Rolls back the same environment that was just deployed.
+      - name: Roll back if the deployment failed
+        if: failure() && steps.apply.outcome != 'skipped'
+        run: kubectl rollout undo deployment/observability-app -n "$NAMESPACE"
+
+      # Prometheus/Grafana are shared by all environments, so only master updates them.
+      - name: Deploy monitoring stack
+        if: github.ref_name == 'master'
+        run: kubectl apply -f "$APP_DIR/monitoring/"
