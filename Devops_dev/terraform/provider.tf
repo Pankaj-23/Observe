@@ -1,3 +1,16 @@
 provider "aws" {
-	region = "ap-south-1"
+  region = var.region
+}
+
+# Short-lived token for the Helm provider to talk to the EKS API.
+data "aws_eks_cluster_auth" "this" {
+  name = aws_eks_cluster.devops_cluster.name
+}
+
+provider "helm" {
+  kubernetes = {
+    host                   = aws_eks_cluster.devops_cluster.endpoint
+    cluster_ca_certificate = base64decode(aws_eks_cluster.devops_cluster.certificate_authority[0].data)
+    token                  = data.aws_eks_cluster_auth.this.token
+  }
 }

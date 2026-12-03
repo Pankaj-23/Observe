@@ -14,6 +14,9 @@ resource "aws_subnet" "public_subnet_1" {
 
   tags = {
     Name = "devops-public-subnet-1"
+    # Lets the AWS Load Balancer Controller find subnets for internet-facing ALBs.
+    "kubernetes.io/role/elb"                    = "1"
+    "kubernetes.io/cluster/${var.cluster_name}" = "shared"
   }
 }
 
@@ -25,6 +28,9 @@ resource "aws_subnet" "public_subnet_2" {
 
   tags = {
     Name = "devops-public-subnet-2"
+    # Lets the AWS Load Balancer Controller find subnets for internet-facing ALBs.
+    "kubernetes.io/role/elb"                    = "1"
+    "kubernetes.io/cluster/${var.cluster_name}" = "shared"
   }
 }
 
