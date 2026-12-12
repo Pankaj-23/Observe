@@ -1,0 +1,16 @@
+# One namespace per environment. The CI/CD pipeline maps branches to these:
+#   dev -> dev, staging -> staging, master -> prod
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dev
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: staging
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: prod

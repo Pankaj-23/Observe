@@ -1,0 +1,5 @@
+# Named 00-* so "kubectl apply -f monitoring/" creates the namespace before the other files.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring

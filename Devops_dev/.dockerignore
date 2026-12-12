@@ -1,0 +1,6 @@
+# Only app/ and docker/ are needed in the build context.
+*
+!app/
+!docker/
+**/__pycache__
+**/*.pyc

@@ -1,9 +1,14 @@
+# Requires the AWS Load Balancer Controller (installed by terraform/addons.tf)
+# and subnets tagged kubernetes.io/role/elb=1 (terraform/vpc.tf).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: observability-ingress
   annotations:
     alb.ingress.kubernetes.io/scheme: internet-facing
+    # Send traffic straight to pod IPs (works with a ClusterIP Service).
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /health
 spec:
   ingressClassName: alb
   rules:

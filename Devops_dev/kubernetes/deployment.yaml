@@ -1,9 +1,19 @@
+# Applied into the dev / staging / prod namespace by CI (kubectl apply -n <env>).
+# ${IMAGE} is filled in by CI (or scripts/deploy.sh) with the commit-SHA image tag.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: observability-app
+  labels:
+    app: observability-app
 spec:
-  replicas: 2
+  # No "replicas" here on purpose: the HPA (hpa.yaml) owns the replica count.
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: observability-app
@@ -11,12 +21,33 @@ spec:
     metadata:
       labels:
         app: observability-app
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
     spec:
+      securityContext:
+        runAsNonRoot: true
       containers:
       - name: observability-app
-        image: 754317098062.dkr.ecr.ap-south-1.amazonaws.com/observability-app:latest
+        image: ${IMAGE}
         ports:
-        - containerPort: 8000
+        - name: http
+          containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          failureThreshold: 3
         resources:
           requests:
             cpu: "100m"
@@ -24,3 +55,8 @@ spec:
           limits:
             cpu: "500m"
             memory: "256Mi"
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]

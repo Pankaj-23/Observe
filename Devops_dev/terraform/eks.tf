@@ -19,8 +19,15 @@ resource "aws_iam_role_policy_attachment" "eks_cluster_policy" {
 }
 
 resource "aws_eks_cluster" "devops_cluster" {
-  name     = "devops-eks-cluster"
+  name     = var.cluster_name
   role_arn = aws_iam_role.eks_cluster_role.arn
+
+  # Enables EKS access entries (used to give the GitHub Actions role access)
+  # while keeping the existing aws-auth ConfigMap working.
+  access_config {
+    authentication_mode                         = "API_AND_CONFIG_MAP"
+    bootstrap_cluster_creator_admin_permissions = true
+  }
 
   vpc_config {
     subnet_ids = [
